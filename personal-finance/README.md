@@ -15,27 +15,50 @@
 - Автоматическое сохранение данных кошелька в JSON-файлы при выходе и загрузка при авторизации.
 
 ## Запуск приложения
+
+Консольный режим (CLI):
 ```bash
 ./gradlew :personal-finance:run --console=plain -q
 ```
 
+HTTP API режим (порт по умолчанию `8080`, настраивается через `PORT`, каталог данных — `DATA_DIR`):
+```bash
+./gradlew :personal-finance:run --args="--server"
+```
+
+Доступные HTTP-эндпоинты:
+- `GET /health` — проверка готовности сервиса;
+- `POST /api/users/register` — регистрация пользователя (`{"login","password"}`);
+- `POST /api/users/login` — авторизация (`{"login","password"}`);
+- `POST /api/wallets/income` — добавление дохода (`{"login","amount","category","description"}`);
+- `POST /api/wallets/budget` — установка лимита бюджета (`{"login","category","limit"}`);
+- `POST /api/wallets/expense` — добавление расхода (`{"login","amount","category","description"}`);
+- `GET /api/wallets?login=<login>` — получение сводки кошелька и баланса.
+
 ## 🐳 Запуск через Docker
 
-Образ приложения собирается автоматически через GitHub Actions и публикуется в GitHub Container Registry (GHCR).
+Образ приложения собирается автоматически через GitHub Actions и публикуется в GitHub Container Registry (GHCR). По умолчанию контейнер стартует в HTTP API режиме на порту `8080` от имени непривилегированного пользователя (`UID 10001`).
 
 1. Скачать опубликованный образ:
 ```bash
 docker pull ghcr.io/vblokhinn/mephi-java-homework/personal-finance:latest
 ```
 
-2. Запустить контейнер в интерактивном режиме:
+2. Запустить контейнер в режиме HTTP-сервиса:
 ```bash
-docker run -it --rm ghcr.io/vblokhinn/mephi-java-homework/personal-finance:latest
+docker run -d --name personal-finance -p 8080:8080 ghcr.io/vblokhinn/mephi-java-homework/personal-finance:latest
+curl http://127.0.0.1:8080/health
 ```
 
-Локальная сборка образа:
+3. При необходимости запустить консольный режим внутри контейнера:
+```bash
+docker run -it --rm --entrypoint bin/personal-finance ghcr.io/vblokhinn/mephi-java-homework/personal-finance:latest
+```
+
+Локальная сборка образа и проверка E2E-сценария:
 ```bash
 docker build -t personal-finance:latest .
+./scripts/e2e-test.sh http://127.0.0.1:8080
 ```
 
 ## Команды консоли

@@ -1,0 +1,59 @@
+---
+- name: Развертывание сервиса Personal Finance в Docker
+  hosts: app_servers
+  gather_facts: true
+  become: true
+
+  vars:
+    app_name: personal-finance
+    app_image: ghcr.io/vblokhinn/mephi-java-homework/personal-finance
+    app_tag: latest
+    app_port: 8080
+    app_data_dir: /opt/personal-finance/data
+
+  roles:
+    - role: docker_setup
+
+  tasks:
+    - name: Создать каталог данных приложения для непривилегированного пользователя
+      ansible.builtin.file:
+        path: "{{ app_data_dir }}"
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0755"
+
+    - name: Загрузить Docker-образ приложения из Registry
+      community.docker.docker_image:
+        name: "{{ app_image }}"
+        tag: "{{ app_tag }}"
+        source: pull
+        state: present
+        api_version: auto
+
+    - name: Запустить контейнер {{ app_name }}
+      community.docker.docker_container:
+        name: "{{ app_name }}"
+        image: "{{ app_image }}:{{ app_tag }}"
+        state: started
+        restart_policy: unless-stopped
+        api_version: auto
+        published_ports:
+          - "{{ app_port }}:8080"
+        volumes:
+          - "{{ app_data_dir }}:/app/data"
+        env:
+          PORT: "8080"
+          DATA_DIR: "/app/data"
+
+    - name: Проверить доступность HTTP-эндпоинта /health после деплоя
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/health"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: health_check
+      until: health_check.status == 200
+      retries: 15
+      delay: 2
+      changed_when: false

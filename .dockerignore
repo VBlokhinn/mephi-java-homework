@@ -10,3 +10,5 @@ Dockerfile*
 README*
 docker-compose*.yml
 prompt-engineering-todo/
+ansible/
+scripts/
