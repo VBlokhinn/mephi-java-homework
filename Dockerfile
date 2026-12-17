@@ -8,7 +8,8 @@ RUN chmod +x gradlew && ./gradlew :personal-finance:installDist --no-daemon --in
 FROM eclipse-temurin:17-jre-alpine AS runtime
 WORKDIR /app
 
-RUN addgroup -S appgroup -g 10001 \
+RUN apk upgrade --no-cache \
+    && addgroup -S appgroup -g 10001 \
     && adduser -S appuser -u 10001 -G appgroup \
     && mkdir -p /app/data \
     && chown -R appuser:appgroup /app
