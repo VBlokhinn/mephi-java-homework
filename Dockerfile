@@ -8,10 +8,19 @@ RUN chmod +x gradlew && ./gradlew :personal-finance:installDist --no-daemon --in
 FROM eclipse-temurin:17-jre-alpine AS runtime
 WORKDIR /app
 
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN apk upgrade --no-cache \
+    && addgroup -S appgroup -g 10001 \
+    && adduser -S appuser -u 10001 -G appgroup \
+    && mkdir -p /app/data \
+    && chown -R appuser:appgroup /app
 
 COPY --from=builder --chown=appuser:appgroup /build/personal-finance/build/install/personal-finance/ ./
 
-USER appuser
+USER 10001:10001
 
-ENTRYPOINT ["bin/personal-finance"]
+ENV PORT=8080 \
+    DATA_DIR=/app/data
+
+EXPOSE 8080
+
+ENTRYPOINT ["bin/personal-finance", "--server"]

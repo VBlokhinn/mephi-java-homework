@@ -6,18 +6,104 @@ on:
   pull_request:
     branches: [ "main" ]
     types: [ opened, reopened ]
+  workflow_dispatch:
 
 jobs:
-  test:
-    name: Test Personal Finance
+  security-sast:
+    name: SAST (Semgrep)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run Semgrep SAST scan
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src" semgrep/semgrep \
+            semgrep scan --config p/ci --error --sarif-output=/src/semgrep.sarif /src
+
+      - name: Upload Semgrep SARIF report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: semgrep-sarif
+          path: semgrep.sarif
+          if-no-files-found: ignore
+          retention-days: 7
+
+  security-sca:
+    name: SCA (Trivy FS)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run Trivy filesystem SCA scan
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          output: 'trivy-fs-report.txt'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Print and archive Trivy FS report
+        if: always()
+        run: cat trivy-fs-report.txt || true
+
+      - name: Upload Trivy FS report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-fs-report
+          path: trivy-fs-report.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  security-secrets:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secrets scan
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+  security-dockerfile:
+    name: Dockerfile Lint (Hadolint)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Lint Dockerfile with Hadolint
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+
+  test:
+    name: Unit & Integration Tests
+    needs: [ security-sast, security-sca, security-secrets, security-dockerfile ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -29,51 +115,90 @@ jobs:
       - name: Run tests
         run: ./gradlew :personal-finance:test --info
 
-  build:
-    name: Build & Package Personal Finance
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports
+          path: |
+            personal-finance/build/reports/tests/test
+            personal-finance/build/test-results/test
+          retention-days: 7
+
+  docker-verify:
+    name: Docker Build, Scan & E2E
     needs: test
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Build Docker image for verification
+        run: docker build -t personal-finance:${{ github.sha }} .
+
+      - name: Run Trivy container image scan
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
         with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
+          scan-type: 'image'
+          image-ref: 'personal-finance:${{ github.sha }}'
+          format: 'table'
+          output: 'trivy-image-report.txt'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: true
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Print Trivy image report
+        if: always()
+        run: cat trivy-image-report.txt || true
 
-      - name: Assemble distribution
-        run: ./gradlew :personal-finance:assemble --info
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload Trivy image report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: personal-finance-binaries
-          path: |
-            personal-finance/build/libs/*.jar
-            personal-finance/build/distributions/*.zip
+          name: trivy-image-report
+          path: trivy-image-report.txt
+          if-no-files-found: ignore
           retention-days: 7
 
-  docker:
-    name: Build & Push Docker Image
-    needs: build
+      - name: Run E2E test against Docker container
+        run: |
+          set -o pipefail
+          docker run -d --name pf-e2e -p 18080:8080 personal-finance:${{ github.sha }}
+          chmod +x scripts/e2e-test.sh
+          ./scripts/e2e-test.sh http://127.0.0.1:18080 | tee e2e-report.txt
+
+      - name: Stop E2E container
+        if: always()
+        run: docker rm -f pf-e2e >/dev/null 2>&1 || true
+
+      - name: Upload E2E report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-report
+          path: e2e-report.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Publish Docker Image
+    needs: docker-verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    outputs:
+      image_name: ${{ steps.image_info.outputs.image_name }}
+      image_tag: ${{ steps.image_info.outputs.image_tag }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -81,17 +206,116 @@ jobs:
 
       - name: Extract metadata for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository }}/personal-finance
           tags: |
-            type=raw,value=latest
             type=sha,format=short
+            type=raw,value=latest
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Export image coordinates
+        id: image_info
+        run: |
+          IMAGE_REPO=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "image_name=ghcr.io/${IMAGE_REPO}/personal-finance" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy via Ansible
+    needs: publish
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Ansible and community.docker collection
+        run: |
+          pip install --no-cache-dir ansible
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Prepare SSH key and dynamic inventory
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          if [ -z "$SERVER_HOST" ] || [ -z "$SERVER_USER" ] || [ -z "$SERVER_SSH_KEY" ]; then
+            echo "Missing required server secrets (SERVER_HOST, SERVER_USER, SERVER_SSH_KEY)" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          PORT_VAL="${SERVER_PORT:-22}"
+          cat > ansible/inventory.ini << EOF
+          [app_servers]
+          app-node-01 ansible_host=${SERVER_HOST} ansible_port=${PORT_VAL} ansible_user=${SERVER_USER} ansible_ssh_private_key_file=~/.ssh/deploy_key
+          EOF
+
+      - name: Run Ansible deployment playbook
+        env:
+          IMAGE_NAME: ${{ needs.publish.outputs.image_name }}
+          IMAGE_TAG: ${{ needs.publish.outputs.image_tag }}
+          APP_PORT: ${{ secrets.APP_PORT }}
+        run: |
+          APP_PORT_VAL="${APP_PORT:-8080}"
+          ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+            -e "app_image=${IMAGE_NAME}" \
+            -e "app_tag=${IMAGE_TAG}" \
+            -e "app_port=${APP_PORT_VAL}"
+
+      - name: Verify Ansible idempotency on second run
+        env:
+          IMAGE_NAME: ${{ needs.publish.outputs.image_name }}
+          IMAGE_TAG: ${{ needs.publish.outputs.image_tag }}
+          APP_PORT: ${{ secrets.APP_PORT }}
+        run: |
+          set -o pipefail
+          APP_PORT_VAL="${APP_PORT:-8080}"
+          ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+            -e "app_image=${IMAGE_NAME}" \
+            -e "app_tag=${IMAGE_TAG}" \
+            -e "app_port=${APP_PORT_VAL}" | tee ansible-idempotency.txt
+          grep -q "changed=0" ansible-idempotency.txt
+          grep -q "failed=0" ansible-idempotency.txt
+
+      - name: Control HTTP health check after deploy
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          APP_PORT: ${{ secrets.APP_PORT }}
+        run: |
+          set -o pipefail
+          APP_PORT_VAL="${APP_PORT:-8080}"
+          curl -fsS "http://${SERVER_HOST}:${APP_PORT_VAL}/health" | tee deploy-health.txt
+
+      - name: Clean up temporary SSH key and inventory
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ansible/inventory.ini
+
+      - name: Upload deployment logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ansible-deploy-reports
+          path: |
+            ansible-idempotency.txt
+            deploy-health.txt
+          if-no-files-found: ignore
+          retention-days: 7
